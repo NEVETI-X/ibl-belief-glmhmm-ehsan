@@ -53,6 +53,25 @@ def count_biased_blocks(probability_left: pd.Series) -> int:
     return count
 
 
+def use_split_eids(trials: pd.DataFrame, split_eids: set) -> pd.DataFrame:
+    """Relabel raw sessions with split.csv eids: a UUID or subject/date/number."""
+    if "number" not in trials.columns:
+        raise ValueError(
+            "Trial table has no 'number' column. Re-run fetch_trials.py from phase2/code."
+        )
+    mapping = {}
+    for row in trials.drop_duplicates("eid").itertuples():
+        eid = str(row.eid)
+        if eid not in split_eids:
+            eid = f"{row.subject}/{row.date}/{int(row.number):03d}"
+        mapping[str(row.eid)] = eid
+    mapped = pd.Series(mapping, dtype=str)
+    clashes = sorted(set(mapped[mapped.duplicated() & mapped.isin(split_eids)]))
+    if clashes:
+        raise ValueError(f"Several raw sessions map to the same split eid: {clashes[:10]}")
+    return trials.assign(eid=trials["eid"].astype(str).map(mapping))
+
+
 def session_metrics(trials: pd.DataFrame) -> pd.DataFrame:
     """Compute only metadata/simple-behaviour QC measures per eid."""
     required = {
@@ -210,10 +229,10 @@ def run(raw_path: Path = RAW, split_path: Path = SPLIT) -> pd.DataFrame:
     if not {"dev", "test"}.issubset(set(split["split"])):
         raise ValueError("Both Dev and Test rows must be present in split.csv.")
 
-    trials = pd.read_parquet(raw_path)
     wanted = set(split["eid"].astype(str))
-    trials = trials[trials["eid"].astype(str).isin(wanted)].copy()
-    present = set(trials["eid"].astype(str))
+    trials = use_split_eids(pd.read_parquet(raw_path), wanted)
+    trials = trials[trials["eid"].isin(wanted)].copy()
+    present = set(trials["eid"])
     missing_eids = sorted(wanted - present)
     if missing_eids:
         preview = ", ".join(missing_eids[:10])
